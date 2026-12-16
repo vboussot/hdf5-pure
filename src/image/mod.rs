@@ -253,6 +253,21 @@ pub(crate) trait FileImage: Source + Send + Sync {
         })
     }
 
+    /// Grows the image to `len` bytes of zeros past its end. A shorter `len` is a no-op.
+    ///
+    /// Implementations backed by a file extend it without writing the zeros.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`fill_zeros`](Self::fill_zeros).
+    fn grow(&mut self, len: u64) -> Result<(), Error> {
+        let end = self.len();
+        if len <= end {
+            return Ok(());
+        }
+        self.fill_zeros(FileRange::new(PhysicalAddress::new(end), len - end)?)
+    }
+
     /// Shrink the image to `len` bytes, physically shortening the file. `len`
     /// must not exceed the current [`Source::len`]: this cannot grow an image,
     /// and implementations may assert that rather than define a growth
@@ -1512,6 +1527,15 @@ impl FileImage for HandleImage {
             }
             Ok(())
         })
+    }
+
+    fn grow(&mut self, len: u64) -> Result<(), Error> {
+        if len > self.len {
+            self.invalidate(self.len, len - self.len);
+            self.writes.set_len(len)?;
+            self.len = len;
+        }
+        Ok(())
     }
 
     fn truncate(&mut self, len: u64) -> Result<(), Error> {

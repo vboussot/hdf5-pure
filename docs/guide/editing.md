@@ -17,10 +17,10 @@ $ cargo run --example edit_in_place
 ## Choosing a write path
 
 [`File::open_rw`](crate::File::open_rw) selects the backing from the file.
-Eligible latest-format files use bounded memory: the configured caches and the content an edit builds.
+Eligible files use bounded memory: the configured caches and the content an edit builds.
 
-Bounded editing requires a version 2 or 3 superblock at its base address and no userblock. Files
-with a pre-v2 superblock, a userblock, or non-persistent
+Bounded editing accepts every superblock version and requires no userblock. Files
+with a userblock, or non-persistent
 [`FileSpaceStrategy::Page`](crate::FileSpaceStrategy::Page) allocation require a whole-file mirror,
 using memory proportional to file size. File size alone does not affect the selection.
 

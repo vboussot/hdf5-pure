@@ -104,9 +104,9 @@
 //! file-space strategy and the superblock is repointed last. It edits files
 //! written by this crate, the reference HDF5 C library, and h5py across all of
 //! their on-disk formats. Backing selection depends on the file structure: bounded
-//! editing requires a version 2 or 3 superblock at its base address and no userblock. Address and
+//! editing, at any superblock version, requires no userblock. Address and
 //! length widths are independently 2, 4, or 8 bytes and are preserved during editing.
-//! Files with a pre-v2 superblock, a userblock, or nonpersistent [`FileSpaceStrategy::Page`]
+//! Files with a userblock, or nonpersistent [`FileSpaceStrategy::Page`]
 //! require a whole-file mirror. Space reuse and tail truncation follow the allocation strategy:
 //! under persistent managers, tail truncation and manager rewriting coexist, while
 //! nonpersistent [`FileSpaceStrategy::Aggr`] and [`FileSpaceStrategy::None`]

@@ -761,8 +761,8 @@ pub enum MemoryStrategy {
     /// file, which is the cost of the file opening at all. What
     /// [`File::open_rw`](crate::File::open_rw) uses when nothing is asked for.
     ///
-    /// Falls back for a pre-v2 superblock, a userblock, or [`FileSpaceStrategy::Page`]
-    /// with persistence disabled. Every other file accepted for editing uses the bounded
+    /// Falls back for a userblock, or [`FileSpaceStrategy::Page`] with persistence
+    /// disabled. Every other file accepted for editing uses the bounded
     /// backing, regardless of size. Wherever [`Bounded`](Self::Bounded) opens a file,
     /// `Auto` selects the same backing.
     Auto,
@@ -847,16 +847,6 @@ fn bounded_only_limitation(session: &WriteEngine) -> Option<&'static str> {
         );
     }
 
-    if matches!(
-        session.context.superblock().version(),
-        SuperblockVersion::Zero | SuperblockVersion::One
-    ) {
-        return Some(
-            "bounded read-write access requires a latest-format file (v2/v3 superblock); \
-             leave MemoryStrategy unset, or pass MemoryStrategy::Auto, to fall back to \
-             the whole-file mirror here",
-        );
-    }
     if !session.context.superblock().base_address.is_zero() {
         return Some(
             "bounded read-write access does not support a file with a userblock \
@@ -3180,6 +3170,28 @@ impl WriteEngine {
                 Ok(written)
             }
         }
+    }
+
+    /// Zeroes the reservation `at` and returns its address.
+    ///
+    /// Bytes the image already holds are overwritten with zeros. The image grows over the rest
+    /// without writing it, through [`FileImage::grow`].
+    ///
+    /// # Errors
+    ///
+    /// Returns range errors from [`FileContext::require_range`], or image write errors.
+    fn place_zeroed(&mut self, at: Placement) -> Result<u64, Error> {
+        let (addr, len) = (at.address(), at.len());
+        let end = match at {
+            Placement::Aggregated { end, .. } => end,
+            Placement::Reused { .. } | Placement::Appended { .. } => addr + len,
+        };
+        self.context
+            .require_range(FileRange::new(PhysicalAddress::new(addr), end - addr)?)?;
+        let held = self.image.len().clamp(addr, addr + len);
+        self.fill_zeros(FileRange::new(PhysicalAddress::new(addr), held - addr)?)?;
+        self.image.grow(end)?;
+        Ok(addr)
     }
 
     /// Reserves `len` bytes, builds content for that address, and writes it.

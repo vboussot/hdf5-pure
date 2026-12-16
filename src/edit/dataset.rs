@@ -217,7 +217,10 @@ impl WriteEngine {
                     )?;
                 }
             }
-            let data_addr = if fd.storage.raw().is_empty() {
+            let data_addr = if matches!(fd.storage, PreparedElements::Zeroed) && fd.extent != 0 {
+                let at = self.reserve(fd.extent, AllocationClass::Raw)?;
+                base.relative(PhysicalAddress::new(self.place_zeroed(at)?))?
+            } else if fd.storage.raw().is_empty() {
                 StoredAddress::new(UNDEF)
             } else {
                 base.relative(PhysicalAddress::new(
@@ -1696,6 +1699,11 @@ impl WriteEngine {
                 "a staged variable-length-string or object-reference dataset cannot be appended \
                  to before it is committed: its per-element side table is built with the \
                  dataset. Supply every element through the builder that creates it",
+            ));
+        }
+        if matches!(fd.storage, PreparedElements::Zeroed) {
+            return Err(Error::AppendUnsupported(
+                "a staged dataset with zeroed storage cannot be appended to before it is committed",
             ));
         }
         if let Some(dt) = builder.elem_dt() {

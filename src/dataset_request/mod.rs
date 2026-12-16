@@ -85,6 +85,7 @@ impl PreparedDataset {
             fill,
             fill_time,
             allocation,
+            zeroed,
             committed_datatype_target,
             #[cfg(feature = "provenance")]
             provenance,
@@ -92,15 +93,30 @@ impl PreparedDataset {
         let data = data.transpose().map_err(|error| *error)?;
         let dt = datatype.ok_or(FormatError::DatasetMissingDatatype)?;
         let shape = shape.ok_or(FormatError::DatasetMissingShape)?;
-        let storage = PreparedStorage::parse(
-            data,
-            raw_chunks,
-            produced,
-            allocation,
-            shape.contains(&0),
-            reference_targets,
-            vl_string_staging,
-        )?;
+        let storage = if zeroed {
+            if data.is_some()
+                || raw_chunks.is_some()
+                || produced.is_some()
+                || allocation == StorageAllocation::Unallocated
+                || reference_targets.is_some()
+                || vl_string_staging.is_some()
+                || chunk_options.is_chunked()
+                || maxshape.is_some()
+            {
+                return Err(FormatError::ConflictingDatasetStorage);
+            }
+            PreparedStorage::Elements(PreparedElements::Zeroed)
+        } else {
+            PreparedStorage::parse(
+                data,
+                raw_chunks,
+                produced,
+                allocation,
+                shape.contains(&0),
+                reference_targets,
+                vl_string_staging,
+            )?
+        };
         let width = dt.element_size()?;
         let element_size = width.narrow::<NonZeroUsize>()?;
         let rank = match u8::try_from(shape.len()) {
@@ -129,7 +145,7 @@ impl PreparedDataset {
         let region_len = storage
             .produced()
             .map_or(storage.raw().len() as u64, |p| p.total_bytes);
-        if !unallocated && storage.chunks().is_none() && region_len != extent {
+        if !unallocated && !zeroed && storage.chunks().is_none() && region_len != extent {
             return Err(FormatError::LogicalShapeDataMismatch {
                 expected: extent,
                 actual: region_len,
@@ -150,7 +166,7 @@ impl PreparedDataset {
             .map(|fill| PreparedFill::parse(fill, &dt, element_size))
             .transpose()?;
         #[cfg(feature = "provenance")]
-        if unallocated && extent != 0 && provenance.is_some() {
+        if (unallocated || zeroed) && extent != 0 && provenance.is_some() {
             return Err(FormatError::DatasetProvenanceRequiresData);
         }
         let prepared_attrs = PreparedAttributes::parse(&attrs)?;
@@ -241,6 +257,11 @@ impl PreparedDataset {
         if storage.allocation() == StorageAllocation::Unallocated {
             return Err(Error::EditUnsupported(
                 "write_dataset requires element data, not unallocated storage",
+            ));
+        }
+        if storage.is_zeroed() {
+            return Err(Error::EditUnsupported(
+                "write_dataset requires element data, not zeroed storage",
             ));
         }
         if metadata.chunk_options.is_chunked() || metadata.ds.max_dimensions.is_some() {
@@ -534,6 +555,11 @@ impl PreparedStorage {
         }
     }
 
+    /// Returns whether contiguous storage is allocated zeroed, without element data.
+    pub(crate) fn is_zeroed(&self) -> bool {
+        matches!(self, Self::Elements(PreparedElements::Zeroed))
+    }
+
     /// Returns the provider and declared lengths for contiguous data, if supplied.
     pub(crate) fn produced(&self) -> Option<&ProducedPayload> {
         match self {
@@ -585,6 +611,8 @@ pub(crate) enum PreparedElements {
     Bytes(PreparedBytes),
     /// A declaration whose element storage remains unallocated.
     Unallocated,
+    /// Contiguous storage allocated for the dataspace whose elements read as zeros.
+    Zeroed,
 }
 
 impl PreparedElements {
@@ -622,7 +650,7 @@ impl PreparedElements {
     pub(crate) fn take_reference_targets(&mut self) -> Option<Vec<ObjectRefPatch>> {
         match self {
             Self::Bytes(bytes) => bytes.reference_targets.take(),
-            Self::Unallocated => None,
+            Self::Unallocated | Self::Zeroed => None,
         }
     }
 
@@ -630,7 +658,7 @@ impl PreparedElements {
     pub(crate) fn take_vl_string_staging(&mut self) -> Option<VlStringStaging> {
         match self {
             Self::Bytes(bytes) => bytes.vl_string_staging.take(),
-            Self::Unallocated => None,
+            Self::Unallocated | Self::Zeroed => None,
         }
     }
 
@@ -638,14 +666,14 @@ impl PreparedElements {
     pub(crate) fn raw(&self) -> &[u8] {
         match self {
             Self::Bytes(bytes) => &bytes.raw,
-            Self::Unallocated => &[],
+            Self::Unallocated | Self::Zeroed => &[],
         }
     }
 
     /// Returns the allocation policy for element storage.
     pub(crate) fn allocation(&self) -> StorageAllocation {
         match self {
-            Self::Bytes(_) => StorageAllocation::Allocated,
+            Self::Bytes(_) | Self::Zeroed => StorageAllocation::Allocated,
             Self::Unallocated => StorageAllocation::Unallocated,
         }
     }
@@ -654,7 +682,7 @@ impl PreparedElements {
     pub(crate) fn reference_targets(&self) -> Option<&[ObjectRefPatch]> {
         match self {
             Self::Bytes(bytes) => bytes.reference_targets.as_deref(),
-            Self::Unallocated => None,
+            Self::Unallocated | Self::Zeroed => None,
         }
     }
 
@@ -662,15 +690,15 @@ impl PreparedElements {
     pub(crate) fn vl_string_staging(&self) -> Option<&VlStringStaging> {
         match self {
             Self::Bytes(bytes) => bytes.vl_string_staging.as_ref(),
-            Self::Unallocated => None,
+            Self::Unallocated | Self::Zeroed => None,
         }
     }
 
     fn bytes_mut(&mut self) -> Result<&mut PreparedBytes, FormatError> {
         match self {
             Self::Bytes(bytes) => Ok(bytes),
-            Self::Unallocated => Err(FormatError::Internal(
-                "element patching requires an allocated dataset".into(),
+            Self::Unallocated | Self::Zeroed => Err(FormatError::Internal(
+                "element patching requires an element buffer".into(),
             )),
         }
     }

@@ -2525,6 +2525,8 @@ pub struct DatasetBuilder {
     /// preserves a never-written dataset through a rewrite rather than
     /// materializing a grid of fill values (issue #293).
     pub(crate) allocation: StorageAllocation,
+    /// Whether contiguous storage is allocated zeroed rather than written from element data.
+    pub(crate) zeroed: bool,
     /// The committed datatype target for this dataset's element type, or `None` to encode the
     /// type in the header.
     pub(crate) committed_datatype_target: Option<ObjectTarget>,
@@ -2549,6 +2551,7 @@ impl DatasetBuilder {
             fill: None,
             fill_time: None,
             allocation: StorageAllocation::Allocated,
+            zeroed: false,
             committed_datatype_target: None,
             #[cfg(feature = "provenance")]
             provenance: None,
@@ -3000,6 +3003,44 @@ impl DatasetBuilder {
         self.datatype = Some(datatype);
         self.shape = Some(dims.to_vec());
         self.allocation = StorageAllocation::Unallocated;
+        self
+    }
+
+    /// Allocates contiguous storage for the dataspace whose elements read as zeros, without
+    /// element data.
+    ///
+    /// Sets the current shape to `dims`. The storage has an address from creation, so its
+    /// regions can be written in place afterwards, as libhdf5 allocates a contiguous dataset at
+    /// its first write. A writable file grows over storage placed at its end without writing
+    /// it, and writes zeros only over freed space it reuses. A file builder writes the zeros.
+    ///
+    /// File finalization and editor staging return [`FormatError::ConflictingDatasetStorage`]
+    /// if element data, a data provider, chunking, or a maximum shape is also supplied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use hdf5_pure::File;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let directory = tempfile::tempdir()?;
+    /// # let path = directory.path().join("volume.h5");
+    /// let file = File::create(&path)?;
+    /// file.root().create_dataset("volume", |dataset| {
+    ///     dataset.with_zeroed_storage(hdf5_pure::make_f32_type(), &[64, 64, 64]);
+    /// })?;
+    /// file.commit()?;
+    /// drop(file);
+    /// let file = File::open(&path)?;
+    /// let dataset = file.dataset("volume")?;
+    /// assert_eq!(dataset.read_f32_region(&[0, 0, 0], &[1, 1, 4])?, [0.0; 4]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_zeroed_storage(&mut self, datatype: Datatype, dims: &[u64]) -> &mut Self {
+        self.datatype = Some(datatype);
+        self.shape = Some(dims.to_vec());
+        self.zeroed = true;
         self
     }
 

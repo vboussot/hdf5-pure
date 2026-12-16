@@ -186,6 +186,7 @@ impl PreparedDataset {
         } else if storage.produced().is_none()
             && storage.chunks().is_none()
             && storage.allocation() != StorageAllocation::Unallocated
+            && !storage.is_zeroed()
         {
             hdf5_pure_format::__private::narrow_variable_length_references(
                 widths.offsets,
@@ -240,6 +241,9 @@ impl PreparedDataset {
             Some(p) => DsData::Produced {
                 total_bytes: p.total_bytes,
                 block_bytes: p.block_bytes,
+            },
+            None if self.storage.is_zeroed() => DsData::Zeroed {
+                len: self.declared_contiguous_len,
             },
             None => DsData::InMemory {
                 len: self.storage.raw().len() as u64,
@@ -435,6 +439,7 @@ impl PreparedDataset {
     pub(super) fn contiguous_len(&self) -> u64 {
         match self.storage.produced() {
             Some(p) => p.total_bytes,
+            None if self.storage.is_zeroed() => self.declared_contiguous_len,
             None => self.storage.raw().len() as u64,
         }
     }
@@ -810,6 +815,8 @@ pub(super) enum DsData<'a> {
     },
     /// A contiguous region emitted from the element buffer in prepared storage.
     InMemory { len: u64 },
+    /// A contiguous region of zeros.
+    Zeroed { len: u64 },
     /// A contiguous region written block by block from the provider held in the
     /// dataset's prepared storage.
     Produced {
@@ -868,6 +875,7 @@ impl DsData<'_> {
                 chunks.emit_payload(sink).map_err(EmissionError::Sink)
             }
             DsData::InMemory { .. } => sink.put(storage.raw()).map_err(EmissionError::Sink),
+            DsData::Zeroed { len } => sink.put_zeros(len.to_usize()?).map_err(EmissionError::Sink),
             DsData::Streamed { payload, .. } => {
                 let provider = storage
                     .chunks()
@@ -943,7 +951,7 @@ impl DsData<'_> {
     pub(super) fn len(&self) -> u64 {
         match self {
             DsData::Encoded { len, .. } | DsData::Streamed { len, .. } => *len,
-            DsData::InMemory { len } => *len,
+            DsData::InMemory { len } | DsData::Zeroed { len } => *len,
             DsData::Produced { total_bytes, .. } => *total_bytes,
         }
     }
@@ -971,6 +979,7 @@ impl DsData<'_> {
             Self::Encoded { array: None, .. }
             | Self::Streamed { array: None, .. }
             | Self::InMemory { .. }
+            | Self::Zeroed { .. }
             | Self::Produced { .. } => Ok(()),
         }
     }

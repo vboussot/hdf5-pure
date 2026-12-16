@@ -86,6 +86,28 @@ impl WriteEngine {
         Ok(())
     }
 
+    /// Stages a move of the committed link at `src` to `dst` for the next
+    /// [`commit`](Self::commit).
+    ///
+    /// The object keeps its header and storage; only the links change. The commit checks that
+    /// `src` exists, that `dst` is free, and that no other edit of the same commit reaches into
+    /// the moved object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::EditUnsupported`] if either path is the root or overlaps a live buffered
+    /// appender.
+    pub fn move_link(&mut self, src: &ObjectPathBuf, dst: &ObjectPathBuf) -> Result<(), Error> {
+        if src.is_empty() || dst.is_empty() {
+            return Err(Error::EditUnsupported("cannot move the root group"));
+        }
+        self.refuse_if_claimed(src)?;
+        self.refuse_if_claimed(dst)?;
+        self.staged
+            .push(StagedOp::MoveObject(src.clone(), dst.clone()));
+        Ok(())
+    }
+
     /// Returns whether any operation is pending for [`commit`](Self::commit).
     ///
     /// Immediate appends are excluded. A rejected commit preflight preserves the pending set.
@@ -104,6 +126,11 @@ impl WriteEngine {
             || self.staged.deletes.iter().any(&hits)
             || self.staged.copies.iter().any(|(_, dst)| hits(dst))
             || self.staged.cross_copies.iter().any(|(dst, _)| hits(dst))
+            || self
+                .staged
+                .moves
+                .iter()
+                .any(|(src, dst)| hits(src) || hits(dst))
             || self.staged.dataset_attrs.iter().any(|(p, _)| hits(p))
             || self
                 .staged
@@ -322,6 +349,8 @@ pub(super) struct StagedEdits {
     copies: Vec<(ObjectPathBuf, ObjectPathBuf)>,
     /// Destination paths and subtrees read from another file at staging.
     cross_copies: Vec<(ObjectPathBuf, CopyTree)>,
+    /// Same-file source and destination paths of link moves.
+    moves: Vec<(ObjectPathBuf, ObjectPathBuf)>,
     /// Full dataset creation paths mapped to their first positions in [`Self::datasets`].
     dataset_at: HashMap<ObjectPathBuf, usize>,
     /// Full group creation paths mapped to their first positions in [`Self::groups`].
@@ -344,6 +373,7 @@ impl StagedEdits {
             deletes: _,
             copies: _,
             cross_copies,
+            moves: _,
             dataset_at: _,
             group_at: _,
         } = self;
@@ -401,6 +431,11 @@ impl StagedEdits {
         &self.cross_copies
     }
 
+    /// Returns same-file link-move source and destination paths in staging order.
+    pub(super) fn moves(&self) -> &[(ObjectPathBuf, ObjectPathBuf)] {
+        &self.moves
+    }
+
     /// Classifies the pending operations for selection of the commit path.
     ///
     /// Dataset value writes, appends, and dataset attribute edits can use the dataset-only
@@ -416,6 +451,7 @@ impl StagedEdits {
             deletes,
             copies,
             cross_copies,
+            moves,
             dataset_at: _,
             group_at: _,
         } = self;
@@ -425,6 +461,7 @@ impl StagedEdits {
             && deletes.is_empty()
             && copies.is_empty()
             && cross_copies.is_empty()
+            && moves.is_empty()
         {
             StagedScope::Datasets
         } else {
@@ -466,6 +503,7 @@ impl StagedEdits {
                 self.groups.push(path);
             }
             StagedOp::DeleteObject(path) => self.deletes.push(path),
+            StagedOp::MoveObject(src, dst) => self.moves.push((src, dst)),
             StagedOp::EditDatasetAttribute(path, operation) => {
                 self.dataset_attrs.push((path, operation));
             }
@@ -508,6 +546,7 @@ impl StagedEdits {
             deletes,
             copies,
             cross_copies,
+            moves,
         } = mark;
         self.datasets.truncate(datasets);
         self.writes.truncate(writes);
@@ -518,6 +557,7 @@ impl StagedEdits {
         self.deletes.truncate(deletes);
         self.copies.truncate(copies);
         self.cross_copies.truncate(cross_copies);
+        self.moves.truncate(moves);
     }
 
     /// Returns the prepared dataset at `path` after checking its indexed position.
@@ -542,6 +582,7 @@ impl StagedEdits {
                 deletes,
                 copies,
                 cross_copies,
+                moves,
                 dataset_at: _,
                 group_at: _,
             } = self;
@@ -554,6 +595,7 @@ impl StagedEdits {
             dataset_attrs.retain(|(p, _)| !p.starts_with(path));
             copies.retain(|(_, dst)| !dst.starts_with(path));
             cross_copies.retain(|(dst, _)| !dst.starts_with(path));
+            moves.retain(|(_, dst)| !dst.starts_with(path));
             let _ = &deletes;
             before
         };
@@ -576,6 +618,7 @@ impl StagedEdits {
             deletes: _,
             copies: _,
             cross_copies: _,
+            moves: _,
             dataset_at,
             group_at,
         } = self;
@@ -603,6 +646,7 @@ impl StagedEdits {
             deletes,
             copies,
             cross_copies,
+            moves,
             dataset_at: _,
             group_at: _,
         } = self;
@@ -616,6 +660,7 @@ impl StagedEdits {
             deletes: deletes.len(),
             copies: copies.len(),
             cross_copies: cross_copies.len(),
+            moves: moves.len(),
         }
     }
 
@@ -715,6 +760,8 @@ pub(super) enum StagedOp {
     CreateDataset(ObjectPathBuf, FlatDataset),
     CreateGroup(ObjectPathBuf),
     DeleteObject(ObjectPathBuf),
+    /// The source and destination paths of a same-file link move.
+    MoveObject(ObjectPathBuf, ObjectPathBuf),
     EditDatasetAttribute(ObjectPathBuf, AttrOp),
     EditGroupAttribute(ObjectPathBuf, AttrOp),
     WriteDataset(ObjectPathBuf, ValueOverwrite),
@@ -749,6 +796,7 @@ struct StagedMark {
     deletes: usize,
     copies: usize,
     cross_copies: usize,
+    moves: usize,
 }
 
 #[cfg(test)]

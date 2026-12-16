@@ -254,6 +254,10 @@ pub(super) struct PreparedGroup {
     /// Leaf names and physical deletion targets, including any phase-bound edge identities.
     pub(super) deletes: Vec<PlannedDeletion>,
     pub(super) copies: Vec<(LinkNameBuf, CopyTree)>,
+    /// Leaf names whose links move out of this group; their objects are not released.
+    pub(super) moved_out: Vec<LinkNameBuf>,
+    /// Leaf names and unchanged object identities of links moved into this group.
+    pub(super) moved_in: Vec<(LinkNameBuf, ObjectId)>,
     pub(super) writes: Vec<RelocatedDataset>,
     pub(super) attrs: EditedAttrs,
     /// Checked destination records consumed in object-placement order.
@@ -841,6 +845,45 @@ impl WriteEngine {
             nodes.entry(parent).or_default().cross_copies.push(leaf);
         }
 
+        let mut move_sources: Vec<ObjectPathBuf> = Vec::new();
+        for (src, dst) in staged.moves() {
+            let (Some((src_parent, src_leaf)), Some((dst_parent, dst_leaf))) =
+                (src.split_leaf(), dst.split_leaf())
+            else {
+                return Err(Error::EditUnsupported("cannot move the root group"));
+            };
+            if dst.starts_with(src) {
+                return Err(Error::EditUnsupported(
+                    "cannot move an object into itself or its own subtree",
+                ));
+            }
+            let object = ObjectId::new(PhysicalAddress::new(
+                crate::group::v2::resolve_path_any_from_source(
+                    &self.opened_source(),
+                    AccessMode::ReadWrite,
+                    self.context.superblock(),
+                    self.context.widths(),
+                    &src.as_path(),
+                )?,
+            ));
+            move_sources.push(src.clone());
+            add_targets.push(dst.clone());
+            ensure_ancestors(&mut nodes, &src_parent);
+            ensure_ancestors(&mut nodes, &dst_parent);
+            nodes
+                .entry(src_parent)
+                .or_default()
+                .prepared
+                .moved_out
+                .push(src_leaf);
+            nodes
+                .entry(dst_parent)
+                .or_default()
+                .prepared
+                .moved_in
+                .push((dst_leaf, object));
+        }
+
         let delete_targets = staged.deletes();
         for (i, d) in delete_targets.iter().enumerate() {
             let Some((parent, leaf)) = d.split_leaf() else {
@@ -927,6 +970,27 @@ impl WriteEngine {
                 .prepared
                 .deletes
                 .push(deletion);
+        }
+
+        // A moved object keeps its header, so nothing else in the commit may rebuild, add,
+        // delete, or edit anything at or under its old path.
+        for (i, src) in move_sources.iter().enumerate() {
+            let overlaps = |t: &ObjectPathBuf| t.starts_with(src) || src.starts_with(t);
+            if nodes.keys().any(|key| key.starts_with(src))
+                || staged.moves().iter().any(|(_, dst)| overlaps(dst))
+                || add_targets.iter().any(overlaps)
+                || delete_targets.iter().any(overlaps)
+                || write_targets.iter().any(|t| t.starts_with(src))
+                || move_sources
+                    .iter()
+                    .enumerate()
+                    .any(|(j, other)| i != j && overlaps(other))
+            {
+                return Err(Error::EditUnsupported(
+                    "a staged edit reaches the source of a link move in the same commit; \
+                     use separate commits",
+                ));
+            }
         }
 
         Ok(DirtyGroups {
@@ -1183,8 +1247,13 @@ impl WriteEngine {
             let node = nodes
                 .get_mut(key)
                 .ok_or_else(|| FormatError::Internal("a prepared group is absent".into()))?;
-            let mut adding: Vec<&LinkNameBuf> =
-                node.prepared.copies.iter().map(|(leaf, _)| leaf).collect();
+            let mut adding: Vec<&LinkNameBuf> = node
+                .prepared
+                .moved_in
+                .iter()
+                .map(|(leaf, _)| leaf)
+                .collect();
+            adding.extend(node.prepared.copies.iter().map(|(leaf, _)| leaf));
             adding.extend(&node.cross_copies);
             let datasets = datasets_by_group.get(key).map_or(&[][..], Vec::as_slice);
             adding.extend(
@@ -1210,6 +1279,7 @@ impl WriteEngine {
                     .deletes
                     .iter()
                     .map(|deletion| deletion.name().as_str())
+                    .chain(node.prepared.moved_out.iter().map(LinkNameBuf::as_str))
                     .collect();
                 let mut names: BTreeSet<&str> = node
                     .existing_links
@@ -1226,18 +1296,23 @@ impl WriteEngine {
                 }
             }
             let mut order = LinkCreationOrder::for_region(&node.prepared.region)?;
-            if adding.is_empty() && node.prepared.deletes.is_empty() {
+            let removes = !node.prepared.deletes.is_empty() || !node.prepared.moved_out.is_empty();
+            if adding.is_empty() && !removes {
                 node.prepared.dense_links =
                     self.plan_group_links(&node.prepared.region, node.prepared.dense_links)?;
                 continue;
             }
-            let mut result = if node.prepared.deletes.is_empty() {
-                node.prepared.region.clone()
-            } else {
+            let mut result = if removes {
                 group::remove_links_from_region(
                     &node.prepared.region,
-                    node.prepared.deletes.iter().map(PlannedDeletion::name),
+                    node.prepared
+                        .deletes
+                        .iter()
+                        .map(PlannedDeletion::name)
+                        .chain(&node.prepared.moved_out),
                 )?
+            } else {
+                node.prepared.region.clone()
             };
             let mut records = Vec::with_capacity(adding.len());
             for name in adding {

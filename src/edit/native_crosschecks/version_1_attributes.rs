@@ -319,24 +319,31 @@ fn an_unreconstructed_legacy_group_retains_its_dense_attributes(
 }
 
 #[test]
-fn a_version_0_superblock_rejects_bounded_open() {
+fn a_version_0_superblock_opens_bounded() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("bounded-legacy.h5");
     write_fixture(&path, Storage::Dense);
-    let error = File::open_rw_with_options(
+    let session = File::open_rw_with_options(
         &path,
         FileAccessProperties::new().with_memory_strategy(MemoryStrategy::Bounded),
     )
-    .unwrap_err();
-    let Error::EditUnsupported(reason) = error else {
-        panic!("expected EditUnsupported, got {error:?}")
-    };
+    .unwrap();
+    assert_eq!(session.edit_backing(), Some(crate::EditBacking::Bounded));
+    session
+        .root()
+        .create_dataset("added", |builder| {
+            builder.with_i32_data(&[41]);
+        })
+        .unwrap();
+    session.commit().unwrap();
+    drop(session);
+    let reader = File::open(&path).unwrap();
+    assert_eq!(reader.dataset("added").unwrap().read_i32().unwrap(), [41]);
     assert_eq!(
-        reason,
-        "bounded read-write access requires a latest-format file (v2/v3 superblock); \
-         leave MemoryStrategy unset, or pass MemoryStrategy::Auto, to fall back to \
-         the whole-file mirror here"
+        reader.group("g").unwrap().attrs().unwrap(),
+        Storage::Dense.attrs()
     );
+    reader.close().unwrap();
     directory.close().unwrap();
 }
 

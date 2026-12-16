@@ -176,6 +176,8 @@ impl WriteEngine {
                 replaces,
                 deletes,
                 copies,
+                moved_out,
+                moved_in,
                 writes,
                 attrs,
                 mut additions,
@@ -185,11 +187,17 @@ impl WriteEngine {
                     FormatError::Internal("a prepared group has already been placed".into())
                 })?
                 .into_prepared();
-            if !deletes.is_empty() {
+            if !deletes.is_empty() || !moved_out.is_empty() {
                 region = group::remove_links_from_region(
                     &region,
-                    deletes.iter().map(PlannedDeletion::name),
+                    deletes.iter().map(PlannedDeletion::name).chain(&moved_out),
                 )?;
+            }
+
+            for (leaf, object) in moved_in {
+                let mut record = additions.take(&leaf)?;
+                record.patch_target(base.relative(object.header_address())?)?;
+                region.push_bytes(record.as_bytes());
             }
 
             for (leaf, tree) in copies {

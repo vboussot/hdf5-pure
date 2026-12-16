@@ -289,6 +289,8 @@ impl<'region, Change> PreparedCounts<'region, Change> {
                 replaces,
                 deletes: _,
                 copies: _,
+                moved_out: _,
+                moved_in: _,
                 writes,
                 attrs: _,
                 additions: _,

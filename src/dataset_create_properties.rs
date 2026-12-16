@@ -48,7 +48,7 @@ use crate::type_builders::DatasetBuilder;
 /// | `H5Pset_fill_time` | [`with_fill_time`](Self::with_fill_time) | **Supported** | Sets when the writer writes the fill value to storage. |
 /// | `H5Pset_chunk_opts` | [`with_partial_edge_filtering`](Self::with_partial_edge_filtering) | **Supported** | Sets whether the writer filters the partial edge chunks, the option `H5D_CHUNK_DONT_FILTER_PARTIAL_CHUNKS` sets. |
 /// | `H5Pset_layout` | none | **Unsupported** | The writer stores a dataset chunked where chunk dimensions, a filter, or a maximum shape is set, and contiguous otherwise. |
-/// | `H5Pset_alloc_time` | none | **Unsupported** | The writer records late allocation for every dataset. |
+/// | `H5Pset_alloc_time` | none | **Unsupported** | The writer records late allocation for every dataset. [`DatasetBuilder::with_zeroed_storage`] allocates contiguous storage at creation, as libhdf5 does at a dataset's first write. |
 /// | `H5Pset_external` | none | **Unsupported** | The writer stores the raw data in the HDF5 file. |
 /// | `H5Pset_szip`, `H5Pset_nbit`, `H5Pset_filter` with another filter | none | **Unsupported** | The writer applies the filters above and no other. |
 /// | `H5Pset_virtual` | none | **Unsupported** | The writer stores every dataset contiguous or chunked, as the `H5Pset_layout` row describes. |
