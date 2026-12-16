@@ -276,8 +276,8 @@
 
 #![allow(clippy::self_named_module_files)]
 
+use crate::storage::Handle;
 use std::collections::HashMap;
-use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -1684,7 +1684,7 @@ impl WriteEngine {
     /// has already read the superblock through it, so this rewinds first. Reading
     /// from wherever the last read landed would mirror a truncated file — with no
     /// error to say so, since a short mirror is a valid `Vec<u8>`.
-    fn read_mirror(mut handle: fs::File) -> Result<MirrorImage, Error> {
+    fn read_mirror(mut handle: Handle) -> Result<MirrorImage, Error> {
         handle.seek(SeekFrom::Start(0)).map_err(Error::Io)?;
         let mut data = Vec::new();
         handle.read_to_end(&mut data).map_err(Error::Io)?;
@@ -1704,7 +1704,7 @@ impl WriteEngine {
     fn open_imaged(
         path: &Path,
         lock: Option<FileLocking>,
-        build: impl FnOnce(fs::File, u64) -> Result<Box<dyn FileImage>, Error>,
+        build: impl FnOnce(Handle, u64) -> Result<Box<dyn FileImage>, Error>,
     ) -> Result<Self, Error> {
         Self::open_imaged_with_policy(path, lock, PersistedFreeSpacePolicy::Tolerant, build)
     }
@@ -1729,7 +1729,7 @@ impl WriteEngine {
         path: &Path,
         lock: Option<FileLocking>,
         policy: PersistedFreeSpacePolicy,
-        build: impl FnOnce(fs::File, u64) -> Result<Box<dyn FileImage>, Error>,
+        build: impl FnOnce(Handle, u64) -> Result<Box<dyn FileImage>, Error>,
     ) -> Result<Self, Error> {
         Self::open_prepared(path, lock, policy, build).map(OpeningSession::into_engine)
     }
@@ -1753,16 +1753,16 @@ impl WriteEngine {
         path: &Path,
         lock: Option<FileLocking>,
         policy: PersistedFreeSpacePolicy,
-        build: impl FnOnce(fs::File, u64) -> Result<Box<dyn FileImage>, Error>,
+        build: impl FnOnce(Handle, u64) -> Result<Box<dyn FileImage>, Error>,
     ) -> Result<OpeningSession, Error> {
-        let handle = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(Error::Io)?;
+        let handle = crate::storage::open_rw(path).map_err(Error::Io)?;
         // Acquire the exclusive lock before reading or mutating; the retained
         // `handle` holds it for the session's life. A `None` policy (SWMR) never
-        // reaches `acquire_exclusive`, so no lock is ever taken.
+        // reaches `acquire_exclusive`, so no lock is ever taken. A page's host
+        // serves its files to that page alone.
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let _ = lock;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         if let Some(policy) = lock {
             file_lock::acquire_exclusive(&handle, policy, path)?;
         }

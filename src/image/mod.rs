@@ -59,8 +59,11 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
+
+use crate::storage::Handle;
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
@@ -394,7 +397,7 @@ pub(crate) trait FileImage: Source + Send + Sync {
 /// general ordering barriers. Session buffering retains bytes at those barriers, while append
 /// publication and explicit synchronization drain both modes.
 pub(crate) struct BufferedWrites {
-    handle: fs::File,
+    handle: Handle,
     mode: WriteBuffering,
     /// Pending writes keyed by start offset. Disjoint and non-touching: two runs
     /// that met would have been merged when the second was inserted, which is
@@ -434,7 +437,7 @@ pub(crate) struct BufferedWrites {
 impl BufferedWrites {
     /// Wrap `handle`, whose length on disk is `on_disk_len`. Buffers nothing
     /// until [`set_mode`](Self::set_mode) says otherwise.
-    pub(crate) fn new(handle: fs::File, on_disk_len: u64) -> Self {
+    pub(crate) fn new(handle: Handle, on_disk_len: u64) -> Self {
         Self {
             handle,
             mode: WriteBuffering::Unbuffered,
@@ -471,7 +474,7 @@ impl BufferedWrites {
     }
 
     /// The handle, for the positioned reads an image serves from it.
-    pub(crate) fn handle(&self) -> &fs::File {
+    pub(crate) fn handle(&self) -> &Handle {
         &self.handle
     }
 
@@ -1016,7 +1019,7 @@ pub(crate) struct MirrorImage {
 impl MirrorImage {
     /// Wrap an open read/write `handle` and the `data` already read from it.
     /// The caller is responsible for the two agreeing.
-    pub(crate) fn new(handle: fs::File, data: Vec<u8>) -> Self {
+    pub(crate) fn new(handle: Handle, data: Vec<u8>) -> Self {
         let on_disk_len = data.len() as u64;
         Self {
             writes: BufferedWrites::new(handle, on_disk_len),
@@ -1167,7 +1170,7 @@ impl FileImage for MirrorImage {
 /// [`FormatError::UnexpectedSourceEof`] if the end of the range exceeds `len`, or
 /// [`FormatError::OffsetOverflow`] if its end overflows.
 pub(crate) fn read_at_handle(
-    handle: &fs::File,
+    handle: &Handle,
     len: u64,
     offset: u64,
     buf: &mut [u8],
@@ -1189,7 +1192,7 @@ pub(crate) fn read_at_handle(
 /// source length. Returns [`Error::Format`] with [`FormatError::UnexpectedSourceEof`] if the
 /// end of the range exceeds `len`, or [`FormatError::OffsetOverflow`] if its end overflows.
 pub(crate) fn read_at_handle_io(
-    handle: &fs::File,
+    handle: &Handle,
     len: u64,
     offset: u64,
     buf: &mut [u8],
@@ -1219,13 +1222,13 @@ pub(crate) fn read_at_handle_io(
 /// traversal to recover any captured I/O error. The caller must reposition the handle before
 /// subsequent sequential reads.
 pub(crate) struct BorrowedHandle<'a> {
-    handle: &'a fs::File,
+    handle: &'a Handle,
     len: u64,
     io_error: RefCell<Option<std::io::Error>>,
 }
 
 impl<'a> BorrowedHandle<'a> {
-    pub(crate) fn new(handle: &'a fs::File, len: u64) -> Self {
+    pub(crate) fn new(handle: &'a Handle, len: u64) -> Self {
         Self {
             handle,
             len,
@@ -1284,12 +1287,12 @@ impl Source for BorrowedHandle<'_> {
 
 /// A borrowed physical manager source that preserves I/O causes.
 pub(crate) struct PersistedHandle<'a> {
-    handle: &'a fs::File,
+    handle: &'a Handle,
     len: u64,
 }
 
 impl<'a> PersistedHandle<'a> {
-    pub(crate) fn new(handle: &'a fs::File, len: u64) -> Self {
+    pub(crate) fn new(handle: &'a Handle, len: u64) -> Self {
         Self { handle, len }
     }
 }
@@ -1365,7 +1368,7 @@ impl HandleImage {
     /// Wrap an open read/write `handle` whose current length is `len`, caching
     /// metadata reads under `cache` (see [`MetadataCacheConfig::disabled`] to
     /// opt out).
-    pub(crate) fn new(handle: fs::File, len: u64, cache: MetadataCacheConfig) -> Self {
+    pub(crate) fn new(handle: Handle, len: u64, cache: MetadataCacheConfig) -> Self {
         Self {
             writes: BufferedWrites::new(handle, len),
             len,

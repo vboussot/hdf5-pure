@@ -3270,7 +3270,7 @@ impl File {
         let mut builder = crate::writer::FileBuilder::new();
         builder.with_create_properties(create);
         let bytes = builder.finish()?;
-        std::fs::write(path.as_ref(), bytes).map_err(Error::Io)?;
+        crate::storage::write(path.as_ref(), &bytes).map_err(Error::Io)?;
         Self::open_rw_with_options(path, access)
     }
 
