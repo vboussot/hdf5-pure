@@ -80,22 +80,35 @@ fn resolve(requested: FileLocking) -> FileLocking {
         .unwrap_or(requested)
 }
 
+/// A lock [`acquire_exclusive`] took, released when it is dropped. Closing the descriptors would not
+/// release it: a process another thread is starting holds a copy of each until its `exec`, and the
+/// lock with them. A forked process must not drop it either: the lock is its parent's too.
+pub(crate) struct ExclusiveLock(File);
+
+impl Drop for ExclusiveLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Acquire an **exclusive** advisory lock on `handle` for a writer open.
 ///
 /// Non-blocking: if another process holds a conflicting lock, this returns
 /// [`Error::FileLocked`] immediately rather than waiting. The lock is released
-/// when `handle` is dropped (or the process exits, including on a crash).
+/// when the returned value is dropped (or the process exits, including on a
+/// crash); `None` when the policy took no lock.
 pub(crate) fn acquire_exclusive(
     handle: &File,
     requested: FileLocking,
     path: &Path,
-) -> Result<(), Error> {
+) -> Result<Option<ExclusiveLock>, Error> {
     let mode = resolve(requested);
     if mode == FileLocking::Disabled {
-        return Ok(());
+        return Ok(None);
     }
+    let handle = handle.try_clone().map_err(Error::Io)?;
     match handle.try_lock() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Some(ExclusiveLock(handle))),
         // A conflicting lock is genuinely held by another process: the file is
         // in use. `BestEffort` does not soften this — only *unavailable* locking
         // is tolerated, not active contention.
@@ -109,7 +122,7 @@ pub(crate) fn acquire_exclusive(
         // Locking failed for another reason — typically the filesystem does not
         // support advisory locks (some NFS / network mounts).
         Err(TryLockError::Error(e)) => match mode {
-            FileLocking::BestEffort => Ok(()),
+            FileLocking::BestEffort => Ok(None),
             _ => Err(Error::Io(e)),
         },
     }
@@ -370,7 +383,7 @@ pub(crate) fn clear_status_flags_at(path: &Path) -> Result<(), Error> {
         .map_err(Error::Io)?;
     // With locking enabled, a conflicting lock prevents clearing flags. A SWMR writer runs
     // without a lock, so the caller must ensure that it has stopped.
-    acquire_exclusive(&w, FileLocking::Enabled, path)?;
+    let _lock = acquire_exclusive(&w, FileLocking::Enabled, path)?;
     let mut data = Vec::new();
     w.read_to_end(&mut data).map_err(Error::Io)?;
     let LocatedSuperblock {
@@ -433,6 +446,20 @@ mod tests {
         assert_eq!(parse_env(""), None);
         assert_eq!(parse_env("maybe"), None);
         assert_eq!(parse_env("2"), None);
+    }
+
+    #[test]
+    fn a_descriptor_a_starting_process_inherited_holds_no_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.h5");
+        let handle = File::create(&path).unwrap();
+        let lock = acquire_exclusive(&handle, FileLocking::Enabled, &path).unwrap();
+        let inherited = handle.try_clone().unwrap();
+        let second = File::options().write(true).open(&path).unwrap();
+        assert!(matches!(second.try_lock(), Err(TryLockError::WouldBlock)));
+        drop((lock, handle));
+        second.try_lock().unwrap();
+        drop(inherited);
     }
 
     #[test]

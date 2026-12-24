@@ -496,6 +496,9 @@ pub(crate) struct WriteEngine {
     /// what it is reading (issue #198). [`image_slice`](Self::image_slice)
     /// exposes the mirror's buffer where a caller can exploit it.
     image: Box<dyn FileImage>,
+    /// The writer's lock, released once `image` has made its last write.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    _lock: Option<file_lock::ExclusiveLock>,
     context: FileContext,
     /// Every edit this session has staged and not yet applied. Held as one
     /// value so that [`commit`](WriteEngine::commit) can take the whole set out
@@ -1756,16 +1759,17 @@ impl WriteEngine {
         build: impl FnOnce(Handle, u64) -> Result<Box<dyn FileImage>, Error>,
     ) -> Result<OpeningSession, Error> {
         let handle = crate::storage::open_rw(path).map_err(Error::Io)?;
-        // Acquire the exclusive lock before reading or mutating; the retained
-        // `handle` holds it for the session's life. A `None` policy (SWMR) never
+        // Acquire the exclusive lock before reading or mutating; the session
+        // holds it for its life. A `None` policy (SWMR) never
         // reaches `acquire_exclusive`, so no lock is ever taken. A page's host
         // serves its files to that page alone.
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         let _ = lock;
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        if let Some(policy) = lock {
-            file_lock::acquire_exclusive(&handle, policy, path)?;
-        }
+        let held = lock
+            .map(|policy| file_lock::acquire_exclusive(&handle, policy, path))
+            .transpose()?
+            .flatten();
         let len = handle.metadata().map_err(Error::Io)?.len();
         // Read the superblock through the handle itself, before any image owns
         // it. `probe` borrows, so it is gone by the time `build` takes the
@@ -1858,6 +1862,8 @@ impl WriteEngine {
 
         let mut session = Self {
             image,
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            _lock: held,
             context,
             staged: StagedEdits::default(),
             appender_claims: Vec::new(),
